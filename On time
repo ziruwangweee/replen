@@ -1,0 +1,57 @@
+SELECT  
+    pop.purchase_order_id, 
+    pop.delivery_inventory_title,
+    pop.inbound_inventory_title, 
+    pop.est_delivery_date, 
+    pop.vendor_title,
+    pop.po_issue_date,
+    pop.receipt_date,
+    pop.is_transfer = 1,
+    pop.est_delivery_date_to_carrier,
+    pop.product_id,
+    pop.original_quantity,
+    lgd.po_inbound_time,
+ 
+    -- Determine if delivery is early, late, or on-time
+    CASE 
+        WHEN pop.is_transfer = 1 THEN
+            CASE 
+                WHEN lgd.po_inbound_time <= pop.est_delivery_date_to_carrier - INTERVAL '4 days' THEN 'early'
+                WHEN lgd.po_inbound_time >= pop.est_delivery_date_to_carrier + INTERVAL '2 days' THEN 'late'
+                ELSE 'on-time'
+            END
+        WHEN pop.is_transfer = 0 THEN
+            CASE 
+                WHEN pop.receipt_date <= pop.est_delivery_date - INTERVAL '4 days' THEN 'early'
+                WHEN pop.receipt_date >= pop.est_delivery_date + INTERVAL '2 days' THEN 'late'
+                ELSE 'on-time'
+            END
+        ELSE NULL
+    END AS ontime_delivery,
+
+    -- Extract delivery month based on is_transfer
+    DATE_TRUNC('month', 
+        CASE 
+            WHEN pop.is_transfer = 1 THEN pop.est_delivery_date_to_carrier
+            ELSE pop.est_delivery_date
+        END
+    ) AS est_delivery_month
+
+FROM dws.sc_purchase_order_product pop
+LEFT JOIN (
+    SELECT 
+        tlgl.load_group_reference_id,
+        tll.rec_create_time AS po_inbound_time
+    FROM dwd.tms_lhms_load_group_load tlgl
+    LEFT JOIN dwd.tms_lhms_load tll 
+        ON tll.id = tlgl.load_id
+    LEFT JOIN dwd.tms_lhms_load_lane_information tllli 
+        ON tllli.load_id = tlgl.load_id
+    LEFT JOIN dwd.tms_lhms_facility tlf1 
+        ON tlf1.id = tll.origin_id
+    LEFT JOIN dwd.tms_lhms_facility tlf2 
+        ON tlf2.id = tll.destination_id
+    WHERE 1 = 1
+) lgd
+    ON pop.purchase_order_id = lgd.load_group_reference_id
+WHERE pop.est_delivery_date >= CURRENT_DATE - INTERVAL '12 months';

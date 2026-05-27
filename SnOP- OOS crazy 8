@@ -1,0 +1,130 @@
+with date_filter as (
+select
+--event_code,
+event_start_date,
+event_end_date
+from (
+select distinct event_start_date,event_end_date,row_number() over (order by event_end_date desc) as rn from (
+select distinct
+--ppe.event_code,
+ppe.start_time::date as event_start_date,
+ppe.end_time::date as event_end_date
+from dwd.pps_promotion_event ppe
+where ppe.type_id = 1)as a
+where event_end_date <current_date+7 and event_start_date >= current_date-14
+) t
+where rn <= 3
+),
+
+--select distinct division  from dwd.mdse_product limit 10
+
+total_skus as
+(select a.* from
+(select distinct
+
+
+i.ref_inventory_id as inventory_id
+, ppep.product_id
+, ppe.start_time::date as event_start_date
+, ppe.end_time::date as event_end_date
+--, ppep.is_approved
+--, mppes.storefront_key as event_storefront
+from dwd.pps_promotion_event_product ppep
+join dwd.pps_promotion_event ppe on ppe.event_code = ppep.event_code
+join dwd.mdse_product mp on mp.product_id = ppep.product_id
+join dwd.wms_inv_sales_mapping sp on sp.sales_org_id = ppep.sales_org_id and sp.storage_type = mp.storage_type
+join dim.inventory i on i.inventory_id = sp.physical_warehouse_number
+join dwd.mdse_pps_promotion_event_storefront mppes on mppes.event_code = ppe.event_code
+where 1=1
+and ppe.type_id = 1 --Crazy 8
+and ppe.start_time::date >= current_date - 21 and mp.division not in ('Produce') ) as a
+join date_filter sh on sh.event_start_date= a.event_start_date and sh.event_end_date= a.event_end_date
+ ---change inventory id for your region here
+)
+,
+sales as
+( select
+op.product_id,
+op.inventory_id,
+sum(op.quantity) as sales,
+df.event_start_date,df.event_end_date
+from metrics.order_product op
+join date_filter df
+on op.delivery_day between df.event_start_date and df.event_end_date
+group by op.product_id, op.inventory_id, df.event_start_date, df.event_end_date)
+
+, daily_fcst as (
+select
+df.week_start_date
+, c.cal_date as day
+, i.ref_inventory_id as inventory_id
+, df.product_id
+, sum(qty) as wkly_fcst
+, (sum(qty)::float/7) as daily_fcst
+from dwd.sc_demand_forecast df
+left join dim.calendar c on c.week_begin_date = df.week_start_date
+left join dwd.mdse_product p on p.product_id = df.product_id
+left join dwd.wms_inv_sales_mapping m on m.sales_org_id = df.sales_org_id and m.storage_type = p.storage_type
+join dim.inventory i on i.inventory_id = m.physical_warehouse_number
+where 1=1
+and df.product_id in (select distinct product_id from total_skus)
+and df.week_start_date >= current_date - 21
+and i.ref_inventory_id is not null
+group by 1,2,3,4
+)
+, campaign_fcst as (
+select
+cs.inventory_id
+, cs.product_id
+, event_start_date
+, event_end_date
+, sum(df.daily_fcst) as total_forecast
+from total_skus cs
+left join daily_fcst df on cs.inventory_id = df.inventory_id and cs.product_id = df.product_id and df.day >= cs.event_start_date and df.day <= cs.event_end_date
+where 1=1
+group by 1,2,3,4
+)
+-- select a.event_start_date, a.event_end_date ,a.inventory_id , sum(b.sales), count(distinct a.product_id),sum(c.total_forecast) from total_skus a
+-- join sales b on a.inventory_id= b.inventory_id and a.product_id =b.product_id and a.event_start_date = b.event_start_date
+-- and a.event_end_date = b.event_end_date
+-- join campaign_fcst c on a.inventory_id= c.inventory_id and a.product_id =c.product_id and a.event_start_date = c.event_start_date
+-- and a.event_end_date = c.event_end_date
+-- group by 1,2,3
+
+
+,
+
+oh_start as
+(select b.product_id, b.inventory_id, sum(quantity) as oh_inventory_event_start, create_date
+from
+dws.sc_inv_product_qty_daily b join total_skus a on a.product_id = b.product_id and a.inventory_id = b.inventory_id
+and b.create_date =a.event_start_date
+group by 1,2,4)
+,
+oh_end as
+(select b.product_id, b.inventory_id, sum(quantity) as oh_inventory_event_end, create_date
+from
+dws.sc_inv_product_qty_daily b join total_skus a on a.product_id = b.product_id and a.inventory_id = b.inventory_id
+and b.create_date =a.event_end_date group by 1,2,4)
+,
+oos as
+(select distinct b.product_id as oos_skus, b.inventory_id , event_end_date , event_start_date from sandbox.finalized_oos_reason_final_v30_copy_shee b
+join total_skus a on a.product_id = b.product_id and a.inventory_id = b.inventory_id
+and visit_day between a.event_start_date and a.event_end_date
+where oos_reason not in ('available') )
+--select * from oos limit 100
+select a.event_start_date,a.event_end_date,count(distinct a.product_id) as total_skus, a.inventory_id,
+sum(b.sales) as sales,sum(c.total_forecast) as total_forecast,
+sum(d.oh_inventory_event_start) as oh_inventory_event_start, sum(e.oh_inventory_event_end) as oh_inventory_event_end,
+count(distinct f.oos_skus) as oos_skus
+from total_skus a left join sales b on a.product_id= b.product_id and a.inventory_id = b.inventory_id
+and a.event_start_date= b.event_start_date and a.event_end_date =b.event_End_Date
+left join campaign_fcst c on c.product_id = a.product_id and c.inventory_id = a.inventory_id and c.event_start_date = a.event_start_date
+and c.event_end_date = a.event_end_date
+left join oh_start d on d.product_id = a.product_id and d.inventory_id = a.inventory_id and d.create_date = a.event_start_date
+left join oh_end e on e.product_id = a.product_id and e.inventory_id = a.inventory_id and e.create_date = a.event_end_date
+left join oos f
+on f.inventory_id = a.inventory_id and f.event_start_date = a.event_start_date
+and f.event_end_date = a.event_end_date
+and a.product_id = f.oos_skus 
+group by 1,2,4

@@ -1,0 +1,6 @@
+SELECT DISTINCT CAST(item_number AS INT) AS product_id
+FROM dwd.flattened_wh_config
+WHERE (base_warehouse_number = 41 AND primary_warehouse_number = 33)
+   OR (base_warehouse_number = 33 AND primary_warehouse_number = 41);
+
+dwd.flattened_wh_config_snapshot

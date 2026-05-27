@@ -1,0 +1,57 @@
+with date_filter as (
+select
+--event_code,
+event_start_date,
+event_end_date
+from (
+select distinct event_start_date,event_end_date,row_number() over (order by event_end_date desc) as rn from (
+select distinct
+--ppe.event_code,
+ppe.start_time::date as event_start_date,
+ppe.end_time::date as event_end_date
+from dwd.pps_promotion_event ppe
+where ppe.type_id = 1)as a
+where event_end_date <current_date+7 and event_start_date >= current_date-14
+) t
+where rn <= 3
+),
+
+
+
+total_skus as
+(select a.* from
+(select distinct
+
+
+i.ref_inventory_id as inventory_id
+, ppep.product_id
+, ppe.start_time::date as event_start_date
+, ppe.end_time::date as event_end_date
+--, ppep.is_approved
+--, mppes.storefront_key as event_storefront
+from dwd.pps_promotion_event_product ppep
+join dwd.pps_promotion_event ppe on ppe.event_code = ppep.event_code
+join dwd.mdse_product mp on mp.product_id = ppep.product_id
+join dwd.wms_inv_sales_mapping sp on sp.sales_org_id = ppep.sales_org_id and sp.storage_type = mp.storage_type
+join dim.inventory i on i.inventory_id = sp.physical_warehouse_number
+join dwd.mdse_pps_promotion_event_storefront mppes on mppes.event_code = ppe.event_code
+where 1=1
+and ppe.type_id = 1 --Crazy 8
+and ppe.start_time::date >= current_date - 21 and mp.division not in ('Produce') ) as a
+join date_filter sh on sh.event_start_date= a.event_start_date and sh.event_end_date= a.event_end_date
+ 
+)
+,
+oos as
+(select distinct b.product_id as oos_skus, b.inventory_id , event_end_date , event_start_date,oos_reason from sandbox.finalized_oos_reason_final_v30_copy_shee b
+join total_skus a on a.product_id = b.product_id and a.inventory_id = b.inventory_id
+and visit_day between a.event_start_date and a.event_end_date
+where oos_reason not in ('available') )
+--select * from oos limit 100
+select distinct a.event_start_date,a.event_end_date, f.oos_skus as product_id, f.inventory_id,
+f.oos_reason
+from total_skus a
+join oos f
+on f.inventory_id = a.inventory_id and f.event_start_date = a.event_start_date
+and f.event_end_date = a.event_end_date
+and a.product_id = f.oos_skus
